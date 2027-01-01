@@ -1,4 +1,4 @@
-// San11Release 8.0.0 3348630ce66a02a817730086250a83e7e25e3df91e9ad22eda8bc86c84a2d0b4
+// San11Release 8.1.0 c085e59e959780245a953a9918fde546a3b9a0b635c115fb5c29fb78fb438af2
 // Self-contained Windows PowerShell 5.1 / .NET Framework utility.
 // Up to 30 small brightness templates are stored locally. Close the console window to stop.
 using System;
@@ -280,14 +280,120 @@ public sealed class San11SpaceV3 : Form
         return target != null && Pid(window) == target.id && Pid(target.h) == target.id;
     }
 
+    int returnKey;
+    NotifyIcon tray;
+    bool picking;
+    string HotPath {get{return Path.Combine(folder,"map-hotkey.txt");}}
+    static bool Allowed(int combo){
+        int k=combo&65535;
+        if((combo & ~0x7ffff)!=0 || (k>=119&&k<=122))return false;
+        if(k==115 && (combo&(int)Keys.Alt)!=0)return false;
+        return (k>=48&&k<=57)||(k>=65&&k<=90)||(k>=96&&k<=107)||(k>=109&&k<=135)
+            ||(k>=33&&k<=40)||k==45||k==46||k==8||(k>=186&&k<=192)||(k>=219&&k<=222);
+    }
+    static int CurrentMods(){
+        return (GetAsyncKeyState(16)<0?(int)Keys.Shift:0) |
+               (GetAsyncKeyState(17)<0?(int)Keys.Control:0) |
+               (GetAsyncKeyState(18)<0?(int)Keys.Alt:0);
+    }
+    static string KeyName(int combo){
+        if(combo==0)return "미지정";
+        return new KeysConverter().ConvertToString((Keys)combo);
+    }
+    sealed class KeyPicker : Form {
+        public int chosen;
+        Label value=new Label(),hint=new Label();
+        Button save=new Button();
+        public KeyPicker(int current){
+            chosen=current;
+            Text="삼국지11  |  지도 복귀 단축키";
+            FormBorderStyle=FormBorderStyle.FixedDialog;
+            StartPosition=FormStartPosition.CenterScreen;
+            MaximizeBox=MinimizeBox=false;
+            TopMost=true;
+            Font=new Font("Malgun Gothic",10);
+            ClientSize=new Size(460,238);
+            Label title=new Label();
+            title.Text="지도 복귀에 사용할 키를 눌러 주세요";
+            title.SetBounds(20,16,420,28);
+            value.SetBounds(20,52,420,54);
+            value.TextAlign=ContentAlignment.MiddleCenter;
+            value.BackColor=Color.FromArgb(25,48,72);
+            value.ForeColor=Color.White;
+            value.Font=new Font(Font.FontFamily,15,FontStyle.Bold);
+            value.Text=KeyName(current);
+            hint.SetBounds(20,117,420,57);
+            hint.Text="예시   F2, Home, Ctrl + Q\r\n스페이스바와 F8~F11은 기존 기능에 사용합니다.";
+            save.Text="저장";
+            save.Enabled=current!=0;
+            save.SetBounds(238,185,98,36);
+            save.DialogResult=DialogResult.OK;
+            Button cancel=new Button();
+            cancel.Text="취소";
+            cancel.SetBounds(344,185,96,36);
+            cancel.DialogResult=DialogResult.Cancel;
+            AcceptButton=save;CancelButton=cancel;
+            Controls.AddRange(new Control[]{title,value,hint,save,cancel});
+        }
+        protected override bool ProcessCmdKey(ref Message msg,Keys data){
+            int k=(int)(data&Keys.KeyCode);
+            if(k==27||k==13||data==(Keys.Alt|Keys.F4))return base.ProcessCmdKey(ref msg,data);
+            if(k==16||k==17||k==18)return true;
+            if(!Allowed((int)data)){
+                hint.Text="이 키는 사용할 수 없습니다. 다른 키를 눌러 주세요.";
+                save.Enabled=false;
+                return true;
+            }
+            chosen=(int)data;
+            value.Text=KeyName(chosen);
+            hint.Text="저장을 누르면 다음 실행부터도 이 키를 사용합니다.";
+            save.Enabled=true;
+            return true;
+        }
+    }
+    void PickKey(){
+        if(picking)return;
+        picking=true;
+        try{
+            using(KeyPicker picker=new KeyPicker(returnKey)){
+                if(picker.ShowDialog()!=DialogResult.OK)return;
+                returnKey=picker.chosen;
+                homeHeld=false;
+                Directory.CreateDirectory(folder);
+                File.WriteAllText(HotPath,returnKey.ToString());
+            }
+        }catch(Exception ex){Console.WriteLine("단축키 저장 오류 "+ex.Message);}
+        finally{picking=false;ShowKey();}
+    }
+    void ShowKey(){
+        string text="삼국지11 지도 복귀  "+KeyName(returnKey);
+        Console.WriteLine(text);
+        if(tray!=null)tray.Text=text;
+    }
+    void InitKeys(){
+        tray=new NotifyIcon();
+        tray.Icon=SystemIcons.Application;
+        tray.DoubleClick+=delegate{PickKey();};
+        ContextMenu list=new ContextMenu();
+        list.MenuItems.Add("지도 복귀 단축키 변경",delegate(object sender,EventArgs e){PickKey();});
+        list.MenuItems.Add("업데이트 확인 및 재시작",delegate(object sender,EventArgs e){
+            if(!picking){RefreshRequested=true;Application.ExitThread();}
+        });
+        list.MenuItems.Add("도우미 종료",delegate(object sender,EventArgs e){if(!picking)Application.ExitThread();});
+        tray.ContextMenu=list;
+        tray.Visible=true;
+        int read=0;
+        try{if(File.Exists(HotPath))int.TryParse(File.ReadAllText(HotPath),out read);}catch(IOException){}
+        if(Allowed(read)){returnKey=read;ShowKey();}else PickKey();
+    }
     public static bool RefreshRequested;
     bool homeHeld,updateHeld;
     const int CHECK_UPDATE=0x8000+44;
     IntPtr OnKey(int code, IntPtr message, IntPtr data) {
         if (code == HC_ACTION && target != null) {
             int vk=Marshal.ReadInt32(data);
-            if(vk==0x76||vk==0x7A){
-                bool home=vk==0x76;
+            if(!picking && (vk==(returnKey&65535)||vk==0x7A)){
+                bool home=vk!=0x7A;
                 int msg=message.ToInt32();
                 bool isDown=msg==DOWN||msg==SYS_DOWN;
                 bool owned=home?homeHeld:updateHeld;
@@ -299,7 +405,7 @@ public sealed class San11SpaceV3 : Form
                     return BlockKey;
                 }
                 IntPtr fg=GetForegroundWindow();
-                if(isDown && OurGame(fg) && GetAsyncKeyState(16)>=0 && GetAsyncKeyState(17)>=0 && GetAsyncKeyState(18)>=0){
+                if(isDown && OurGame(fg) && GetAsyncKeyState(91)>=0 && GetAsyncKeyState(92)>=0 && CurrentMods()==(home?(returnKey&0x70000):0)){
                     if(home){homeHeld=true;San11Navigation.Home(fg);}
                     else updateHeld=true;
                     return BlockKey;
@@ -466,7 +572,8 @@ public sealed class San11SpaceV3 : Form
     void BeginAuto() {
         uiHandle = Handle;
         LoadMarks();
-        Console.WriteLine("F7 지도 복귀  /  F11 업데이트 확인 및 도우미 재시작  /  바깥 클릭 자동 취소 없음");
+        InitKeys();
+        Console.WriteLine("시계 옆 도우미 아이콘 더블클릭으로 단축키 변경  /  F11 업데이트 확인 및 도우미 재시작  /  바깥 클릭 자동 취소 없음");
         Console.WriteLine("F8 화면 추가  /  F9 마지막 삭제  /  F10 전체 초기화 / 이 창을 닫으면 종료됩니다.");
         watch.Start();
         CheckGame();
@@ -592,6 +699,7 @@ public sealed class San11SpaceV3 : Form
                 try { form.BeginAuto(); San11Navigation.Begin(); Application.Run(); }
                 finally {
                     form.ClearHook();
+                    if(form.tray!=null){form.tray.Visible=false;form.tray.Dispose();}
                     form.watch.Dispose();
                     form.pulse.Dispose();
                 }
@@ -883,6 +991,10 @@ public static class San11Navigation {
         return win==GetForegroundWindow()&&area(win)==rect&&!down(1)&&!down(2)&&!down(16)&&!down(17)&&!down(18)&&!down(27)&&!down(32)&&!down(91)&&!down(92);
     }
     static void back(IntPtr win,Rectangle rect){
+        for(int i=0;i<100 && (down(16)||down(17)||down(18));i++){
+            if(GetForegroundWindow()!=win)return;
+            Thread.Sleep(15);
+        }
         if(rect.IsEmpty||!game(win)||!safe(win,rect))return;
         Scan before=capture(rect);
         for(int n=0;n<6;n++){
